@@ -1,4 +1,5 @@
 {
+  lib,
   buildPythonApplication,
   hatchling,
   structlog,
@@ -35,8 +36,13 @@ buildPythonApplication {
     ];
 
   makeWrapperArgs = [
-    "--prefix PATH : ${git}/bin"
-    "--prefix PATH : ${nix}/bin"
+    "--prefix"
+    "PATH"
+    ":"
+    (lib.makeBinPath [
+      git
+      nix
+    ])
   ];
 
   pythonImportsCheck = [ "gitlab_flake_bot" ];
