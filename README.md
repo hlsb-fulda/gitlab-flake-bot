@@ -120,3 +120,19 @@ Durations (`interval`) accept anything [`pytimeparse2`](https://pypi.org/project
 ## Requirements
 
 The bot shells out to `git` and `nix` (with `nix-command` and `flakes` enabled), so both need to be available on `PATH`. The Nix package wraps the application with both dependencies already set up.
+
+## Contributing
+
+`nix develop` drops you into a shell with `uv`, `ruff` and `pytest` available. From there:
+
+```sh
+uv sync --all-extras --dev   # install dependencies
+uv run ruff check .          # lint
+uv run pytest                # run tests
+```
+
+Please make sure linting and tests pass before opening a pull request.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
