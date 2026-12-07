@@ -67,107 +67,105 @@ def process_input(repository: Repository, input: Input, rule: RuleSettings, log:
     repository.git.fetch("origin", base_branch_name)
 
     if gitlab_try(repository.project.branches.get, branch_name) is None:
-        # We don't have a branch yet - create one
-        repository.git.checkout("-B", branch_name, "--")
-        repository.git.reset(base_branch_commit.id, hard=True)
-
+        # We don't have a branch yet - start from the base branch
         branch_commit = base_branch_commit
+        start_commit = base_branch_commit.id
 
     else:
-        # Remote knows about branch - checkout it
+        # Remote knows about branch - fetch it and use its tip as starting point
         repository.git.fetch("origin", branch_name)
-        repository.git.checkout("-B", branch_name, "--")
-        repository.git.reset(branch_commit.id, hard=True)
+        start_commit = branch_commit.id
 
         if branch_commit.author_name != platform.client.user.name or branch_commit.author_email != platform.client.user.commit_email:
             log.info("Last commit on branch was not created by this bot - skipping")
             return
 
-    # Update flake input
-    repository.nix.flake.update(input.key)
+    with repository.worktree(branch_name, start_commit) as worktree:
+        # Update flake input
+        worktree.nix.flake.update(input.key)
 
-    # Process changes
-    if repository.is_dirty():
-        log.info("Changes detected - update available")
+        # Process changes
+        if worktree.is_dirty():
+            log.info("Changes detected - update available")
 
-        # Reset to latest commit on base branch and apply update on top of that
-        # This ensures that branches always contain a single commit and avoid merge conflicts
-        repository.git.reset(base_branch_commit.id, hard=True)
-        repository.nix.flake.update(input.key)
+            # Reset to latest commit on base branch and apply update on top of that
+            # This ensures that branches always contain a single commit and avoid merge conflicts
+            worktree.git.reset(base_branch_commit.id, hard=True)
+            worktree.nix.flake.update(input.key)
 
-        # Get new metadata after update
-        new_metadata = repository.nix.flake.metadata(json=True)
-        new_metadata = json.loads(new_metadata)
-        new_metadata = munchify(new_metadata)
+            # Get new metadata after update
+            new_metadata = worktree.nix.flake.metadata(json=True)
+            new_metadata = json.loads(new_metadata)
+            new_metadata = munchify(new_metadata)
 
-        input.new = new_metadata.locks.nodes[input.name]
+            input.new = new_metadata.locks.nodes[input.name]
 
-        message = settings.commit_message.format_map(input.__dict__)
+            message = settings.commit_message.format_map(input.__dict__)
 
-        repository.git.add(".")
-        repository.git.commit(message=message, no_signoff=True, no_verify=True, no_gpg_sign=True)
-        repository.git.push("origin", f"HEAD:refs/heads/{branch_name}", force=True)
+            worktree.git.add(".")
+            worktree.git.commit(message=message, no_signoff=True, no_verify=True, no_gpg_sign=True)
+            worktree.git.push("origin", f"HEAD:refs/heads/{branch_name}", force=True)
 
-        # Update branch commit after push
-        branch_commit = find_branch_head(repository.project, branch_name)
+            # Update branch commit after push
+            branch_commit = find_branch_head(repository.project, branch_name)
 
-    if branch_commit.id == base_branch_commit.id:
-        log.info("No update available - done")
-        return
+        if branch_commit.id == base_branch_commit.id:
+            log.info("No update available - done")
+            return
 
-    # Ensure an up-to-date merge request exists
-    merge_request = find_merge_request(repository.project, branch_name)
-    if merge_request is None:
-        log.info("No open MR found - creating")
-        merge_request = repository.project.mergerequests.create(
-            {
-                "source_branch": branch_name,
-                "target_branch": repository.project.default_branch,
-                "title": branch_commit.title,
-                "remove_source_branch": True,
-            }
-        )
-    else:
-        merge_request.title = branch_commit.title
-        merge_request.save()
+        # Ensure an up-to-date merge request exists
+        merge_request = find_merge_request(repository.project, branch_name)
+        if merge_request is None:
+            log.info("No open MR found - creating")
+            merge_request = repository.project.mergerequests.create(
+                {
+                    "source_branch": branch_name,
+                    "target_branch": repository.project.default_branch,
+                    "title": branch_commit.title,
+                    "remove_source_branch": True,
+                }
+            )
+        else:
+            merge_request.title = branch_commit.title
+            merge_request.save()
 
-    log.debug(f"MR used: {merge_request.web_url}")
+        log.debug(f"MR used: {merge_request.web_url}")
 
-    # Check if the branch needs rebasing
-    if merge_request.detailed_merge_status in ("need_rebase", "conflict"):
-        log.debug("Branch needs rebasing")
+        # Check if the branch needs rebasing
+        if merge_request.detailed_merge_status in ("need_rebase", "conflict"):
+            log.debug("Branch needs rebasing")
 
-        repository.git.reset(base_branch_commit.id, hard=True)
-        repository.nix.flake.update(input.key)
+            worktree.git.reset(base_branch_commit.id, hard=True)
+            worktree.nix.flake.update(input.key)
 
-        # Get new metadata after update
-        new_metadata = repository.nix.flake.metadata(json=True)
-        new_metadata = json.loads(new_metadata)
-        new_metadata = munchify(new_metadata)
+            # Get new metadata after update
+            new_metadata = worktree.nix.flake.metadata(json=True)
+            new_metadata = json.loads(new_metadata)
+            new_metadata = munchify(new_metadata)
 
-        input.new = new_metadata.locks.nodes[input.name]
+            input.new = new_metadata.locks.nodes[input.name]
 
-        message = settings.commit_message.format_map(input.__dict__)
+            message = settings.commit_message.format_map(input.__dict__)
 
-        repository.git.add(".")
-        repository.git.commit(message=message, no_signoff=True, no_verify=True, no_gpg_sign=True)
-        repository.git.push("origin", f"HEAD:refs/heads/{branch_name}", force=True)
+            worktree.git.add(".")
+            worktree.git.commit(message=message, no_signoff=True, no_verify=True, no_gpg_sign=True)
+            worktree.git.push("origin", f"HEAD:refs/heads/{branch_name}", force=True)
 
-        return
+            return
 
-    if not coalesce(rule.auto_merge, settings.auto_merge):
-        return
+        if not coalesce(rule.auto_merge, settings.auto_merge):
+            return
 
-    if merge_request.detailed_merge_status != "mergeable":
-        log.info("MR not mergeable yet", status=merge_request.detailed_merge_status)
-        return
+        if merge_request.detailed_merge_status != "mergeable":
+            log.info("MR not mergeable yet", status=merge_request.detailed_merge_status)
+            return
 
-    if not all(status.status == "success" for status in branch_commit.statuses.list()):
-        log.debug("MR not fully passed checks yet")
-        return
+        if not all(status.status == "success" for status in branch_commit.statuses.list()):
+            log.debug("MR not fully passed checks yet")
+            return
 
-    log.info("MR is mergeable and all checks passed - merging")
-    merge_request.merge(should_remove_source_branch=True, merge_when_pipeline_succeeds=True)
+        log.info("MR is mergeable and all checks passed - merging")
+        merge_request.merge(should_remove_source_branch=True, merge_when_pipeline_succeeds=True)
 
 
 def find_branch_head(project: Project, branch: str) -> Optional[ProjectCommit]:
